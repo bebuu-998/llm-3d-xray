@@ -1,0 +1,8 @@
+torch-directml
+transformers>=4.51.3,<5.0
+safetensors
+accelerate
+huggingface-hub
+fastapi
+uvicorn
+websockets

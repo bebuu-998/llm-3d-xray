@@ -1,0 +1,11 @@
+.venv/
+venv/
+models/
+__pycache__/
+*.pyc
+*.pyo
+.chrome-*/
+live_3d_screenshot.png
+verify_3d.mjs
+.DS_Store
+Thumbs.db

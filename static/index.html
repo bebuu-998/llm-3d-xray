@@ -1,0 +1,1067 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LLM 3D X-RAY // QWEN3-0.6B</title>
+<style>
+  :root {
+    --bg: #000000;
+    --fg: #f2f2f2;
+    --muted: #8c8c8c;
+    --dim: #464646;
+    --border: #4c4c4c;
+    --border-hi: #ffffff;
+    --cyan: #00f0ff;
+    --green: #00e676;
+    --red: #ff2a4b;
+    --amber: #ffb020;
+    --mono: "Cascadia Mono", "JetBrains Mono", "Consolas", "Courier New", monospace;
+  }
+  * { box-sizing: border-box; border-radius: 0 !important; margin: 0; padding: 0; }
+  html, body {
+    width: 100vw; height: 100vh; overflow: hidden;
+    background: var(--bg);
+    font-family: var(--mono);
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+    display: flex; flex-direction: column;
+    padding: 10px; gap: 10px;
+    user-select: none;
+  }
+
+  /* TOP INVERTED KERNEL HEADER */
+  .top {
+    height: 34px; background: #ffffff; color: #000000;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px; font-size: 12.5px; font-weight: 900; letter-spacing: 0.04em;
+    flex-shrink: 0;
+  }
+  .top-l, .top-r { display: flex; align-items: center; gap: 16px; white-space: nowrap; }
+  .pill-live { background: #000000; color: var(--green); padding: 2px 9px; font-size: 12px; font-weight: 900; }
+  .pill-peak { background: #1a1a1a; color: var(--cyan); padding: 2px 9px; font-size: 12px; font-weight: 900; }
+
+  /* MAIN 2-COLUMN ALIGNED GRID */
+  .grid {
+    flex: 1; display: grid; grid-template-columns: 1.38fr 1fr; gap: 12px; min-height: 0;
+  }
+  .col-l { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .col-r { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+
+  /* SHARP OUTLINED PANELS */
+  .pane {
+    position: relative;
+    border: 2px solid var(--border);
+    background: #000000;
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .pane.active { border-color: var(--border-hi); }
+  .ptitle {
+    position: absolute; top: -10px; left: 12px; z-index: 5;
+    background: #000000; padding: 0 7px;
+    font-size: 11.5px; font-weight: 900; letter-spacing: 0.08em; color: #ffffff;
+    white-space: nowrap;
+  }
+  .ptitle-r {
+    position: absolute; top: -10px; right: 12px; z-index: 5;
+    background: #000000; padding: 0 7px;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.05em; color: var(--muted);
+    white-space: nowrap;
+  }
+
+  /* LEFT TOP: 3D TRANSFORMER X-RAY */
+  .xray-pane { flex: 2.15; }
+  .canvas-wrap {
+    flex: 1; min-height: 0; width: 100%; overflow: hidden; display: flex;
+  }
+  #xrayCanvas { flex: 1; width: 100%; height: 100%; display: block; cursor: grab; }
+  #xrayCanvas:active { cursor: grabbing; }
+
+  .xray-hud {
+    height: 32px; border-top: 1px solid #2a2a2a; background: #050505;
+    padding: 0 10px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--muted); flex-shrink: 0;
+  }
+  .hud-btns { display: flex; align-items: center; gap: 6px; }
+  .hbtn {
+    font-family: var(--mono); font-size: 11px; font-weight: 800; letter-spacing: 0.04em;
+    background: #000000; color: #d8d8d8; border: 1px solid #555555;
+    padding: 2px 8px; cursor: pointer;
+  }
+  .hbtn:hover { border-color: #ffffff; color: #ffffff; }
+  .hbtn.on { border-color: #ffffff; background: #ffffff; color: #000000; }
+
+  /* LEFT BOTTOM: DEDICATED TECHNICAL ATTENTION BEAMS */
+  .attn-pane { flex: 1.05; }
+  #attnCanvas { flex: 1; width: 100%; height: 100%; display: block; }
+
+  /* RIGHT TOP: COMPACT CHAT + PROMPT */
+  .chat-pane { height: 268px; flex-shrink: 0; }
+  .chat-scroll {
+    flex: 1; overflow-y: auto; padding: 16px 14px 10px;
+    display: flex; flex-direction: column; gap: 8px;
+    user-select: text;
+    scrollbar-width: thin; scrollbar-color: #444444 #000000;
+  }
+  .chat-scroll::-webkit-scrollbar { width: 6px; }
+  .chat-scroll::-webkit-scrollbar-track { background: #000000; }
+  .chat-scroll::-webkit-scrollbar-thumb { background: #444444; }
+
+  .boot-box {
+    display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: #cccccc;
+  }
+  .boot-box b { color: #ffffff; }
+  .samples { display: flex; flex-direction: column; gap: 5px; }
+  .sbtn {
+    font-family: var(--mono); font-size: 12px; font-weight: 700; text-align: left;
+    background: #060606; color: #eaeaea; border: 1px solid #4a4a4a;
+    padding: 5px 10px; cursor: pointer;
+  }
+  .sbtn:hover { border-color: #ffffff; background: #ffffff; color: #000000; }
+
+  .prompt-row {
+    font-size: 13px; font-weight: 800; color: #ffffff;
+    border-bottom: 1px solid #262626; padding-bottom: 6px; line-height: 1.5;
+  }
+  .prompt-row .pfx { color: var(--cyan); margin-right: 6px; }
+  .output-row {
+    font-size: 14.5px; line-height: 1.65; color: #f0f0f0; font-weight: 500;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .tok { transition: background-color 0.14s linear, color 0.14s linear; }
+  .cur {
+    display: inline-block; width: 8px; height: 15px; background: #ffffff;
+    vertical-align: -2px; margin-left: 2px;
+    animation: blink 0.65s steps(2, start) infinite;
+  }
+  @keyframes blink { to { visibility: hidden; } }
+
+  .chat-input {
+    border-top: 2px solid #2a2a2a; background: #060606;
+    padding: 7px 10px; display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  }
+  .shell-pfx { font-size: 13px; font-weight: 900; color: #ffffff; white-space: nowrap; }
+  .shell-pfx b { color: var(--cyan); }
+  #promptInput {
+    flex: 1; background: transparent; border: none; outline: none;
+    color: #ffffff; font-family: var(--mono); font-size: 13.5px; font-weight: 700;
+  }
+  #promptInput::placeholder { color: #555555; }
+  .run-btn {
+    font-family: var(--mono); background: #ffffff; color: #000000; border: 2px solid #ffffff;
+    padding: 4px 14px; font-size: 12px; font-weight: 900; letter-spacing: 0.05em; cursor: pointer;
+  }
+  .run-btn:hover { background: #dcdcdc; }
+  .run-btn.stop { background: var(--red); border-color: var(--red); color: #ffffff; }
+  .run-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  /* RIGHT MIDDLE: LIVE TOKEN PICKER (SOFTMAX BEAM) */
+  .picker-pane { flex: 1; }
+  .picker-body {
+    flex: 1; padding: 14px 14px 10px;
+    display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
+  }
+  .phead {
+    display: grid; grid-template-columns: 112px 58px 1fr 54px 58px; gap: 8px;
+    font-size: 10.5px; font-weight: 800; color: var(--muted); letter-spacing: 0.06em;
+    border-bottom: 1px solid #262626; padding-bottom: 4px;
+  }
+  .prow {
+    display: grid; grid-template-columns: 112px 58px 1fr 54px 58px; gap: 8px;
+    align-items: center; font-size: 12.5px; font-weight: 700;
+    padding: 3px 6px; border: 1px solid #1b1b1b; background: #050505;
+  }
+  .prow.picked {
+    border-color: var(--green); background: #031c10; color: #ffffff;
+  }
+  .ptok {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #e8e8e8;
+  }
+  .prow.picked .ptok { color: var(--green); font-weight: 900; }
+  .plogit { text-align: right; color: var(--muted); font-size: 11.5px; }
+  .prow.picked .plogit { color: #b8ffd8; }
+  .pbar-track {
+    height: 11px; background: #101010; border: 1px solid #2a2a2a; position: relative;
+  }
+  .pbar-fill { height: 100%; background: var(--cyan); transition: width 0.08s ease-out; }
+  .prow.picked .pbar-fill { background: var(--green); }
+  .ppct { text-align: right; font-size: 12px; color: #d8d8d8; }
+  .prow.picked .ppct { color: var(--green); font-weight: 900; }
+  .pbadge { text-align: right; font-size: 10.5px; font-weight: 900; color: #444444; }
+  .prow.picked .pbadge { color: #000000; background: var(--green); text-align: center; padding: 1px 4px; }
+
+  /* RIGHT BOTTOM: LIVE TRANSFORMER MATH TELEMETRY */
+  .math-pane { flex: 1.08; }
+  .math-body {
+    flex: 1; padding: 14px 14px 10px;
+    display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
+  }
+  .mrow {
+    border: 1px solid #222222; background: #050505;
+    padding: 6px 10px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .mtop {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+    font-size: 11px;
+  }
+  .mtag { color: var(--cyan); font-weight: 900; letter-spacing: 0.06em; }
+  .mformula { color: var(--muted); font-weight: 600; font-size: 11px; }
+  .mval {
+    font-size: 12.5px; font-weight: 800; color: #f0f0f0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .mval .hi { color: var(--cyan); }
+  .mval .ok { color: var(--green); }
+  .mval .am { color: var(--amber); }
+</style>
+</head>
+<body>
+
+  <div class="top">
+    <div class="top-l">
+      <span>■ LLM 3D X-RAY</span>
+      <span>QWEN3-0.6B (28L • d=1024 • 16H)</span>
+      <span id="devLabel">GPU: LOADING...</span>
+    </div>
+    <div class="top-r">
+      <span id="spdLabel">0.0 TOK/S</span>
+      <span id="zoomLabel">ZOOM: 1.0x</span>
+      <span id="peakPill" class="pill-peak">PEAK: --</span>
+      <span id="statPill" class="pill-live">● BOOTING</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- LEFT COLUMN: 3D X-RAY + DEDICATED ATTENTION BEAMS -->
+    <div class="col-l">
+      <div class="pane active xray-pane">
+        <div class="ptitle">[ 1. 3D TRANSFORMER X-RAY (28L) ]</div>
+        <div class="ptitle-r" id="inspectLabel">ALL LAYERS • ZOOM 1.5x FOR VALUES</div>
+        <div class="canvas-wrap"><canvas id="xrayCanvas"></canvas></div>
+        <div class="xray-hud">
+          <span>DRAG: ORBIT │ SCROLL: ZOOM (0.6x–3.6x) │ CLICK LAYER: INSPECT</span>
+          <div class="hud-btns">
+            <button class="hbtn on" id="btnOrbit" type="button">ORBIT: ON</button>
+            <button class="hbtn" id="btnZoomOut" type="button">-</button>
+            <button class="hbtn" id="btnZoomIn" type="button">+</button>
+            <button class="hbtn" id="btnResetView" type="button">RESET</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane active attn-pane">
+        <div class="ptitle" id="attnTitle">[ 2. LIVE ATTENTION BEAMS // softmax(Q·Kᵀ / √128) ]</div>
+        <div class="ptitle-r" id="attnStats">HEADS: 16 │ H = -- BITS</div>
+        <div class="canvas-wrap"><canvas id="attnCanvas"></canvas></div>
+      </div>
+    </div>
+
+    <!-- RIGHT COLUMN: COMPACT CHAT TOP + LIVE TOKEN PICKER + LIVE MATH -->
+    <div class="col-r">
+      <div class="pane active chat-pane">
+        <div class="ptitle">[ 3. CHAT &amp; PROMPT ]</div>
+        <div class="ptitle-r" id="tokMeta">READY</div>
+
+        <div class="chat-scroll" id="streamBox">
+          <div class="boot-box" id="bootCard">
+            <div id="bootText"><b>&gt;</b> LOADING QWEN3-0.6B ON AMD GPU...</div>
+            <div id="sampleWrap" style="display:none;">
+              <div style="color:#8c8c8c;font-size:11.5px;font-weight:700;margin-bottom:5px;">CLICK A PROMPT OR TYPE BELOW:</div>
+              <div class="samples">
+                <button class="sbtn" type="button">&gt; Explain how rockets escape Earth's gravity in 3 sentences.</button>
+                <button class="sbtn" type="button">&gt; How does transformer self-attention work?</button>
+                <button class="sbtn" type="button">&gt; Write a short sci-fi paragraph about Mars.</button>
+              </div>
+            </div>
+          </div>
+          <div class="prompt-row" id="promptRow" style="display:none;"></div>
+          <div class="output-row" id="outputRow" style="display:none;"></div>
+        </div>
+
+        <div class="chat-input">
+          <span class="shell-pfx"><b>root@qwen3</b>:~$</span>
+          <input id="promptInput" type="text" placeholder="Loading Qwen3-0.6B..." disabled autocomplete="off">
+          <button class="run-btn" id="btnRun" type="button" disabled>RUN ↵</button>
+        </div>
+      </div>
+
+      <div class="pane active picker-pane">
+        <div class="ptitle">[ 4. LIVE WORD PICKER (SOFTMAX BEAM) ]</div>
+        <div class="ptitle-r" id="pickerMeta">TOP-5 CANDIDATES</div>
+        <div class="picker-body" id="pickerBody">
+          <div class="phead">
+            <span>CANDIDATE</span>
+            <span style="text-align:right">LOGIT z</span>
+            <span>SOFTMAX BEAM</span>
+            <span style="text-align:right">PROB</span>
+            <span style="text-align:right">STATE</span>
+          </div>
+          <div class="prow"><span class="ptok">--</span><span class="plogit">0.00</span><div class="pbar-track"><div class="pbar-fill" style="width:0%"></div></div><span class="ppct">0.0%</span><span class="pbadge">--</span></div>
+          <div class="prow"><span class="ptok">--</span><span class="plogit">0.00</span><div class="pbar-track"><div class="pbar-fill" style="width:0%"></div></div><span class="ppct">0.0%</span><span class="pbadge">--</span></div>
+          <div class="prow"><span class="ptok">--</span><span class="plogit">0.00</span><div class="pbar-track"><div class="pbar-fill" style="width:0%"></div></div><span class="ppct">0.0%</span><span class="pbadge">--</span></div>
+          <div class="prow"><span class="ptok">--</span><span class="plogit">0.00</span><div class="pbar-track"><div class="pbar-fill" style="width:0%"></div></div><span class="ppct">0.0%</span><span class="pbadge">--</span></div>
+          <div class="prow"><span class="ptok">--</span><span class="plogit">0.00</span><div class="pbar-track"><div class="pbar-fill" style="width:0%"></div></div><span class="ppct">0.0%</span><span class="pbadge">--</span></div>
+        </div>
+      </div>
+
+      <div class="pane active math-pane">
+        <div class="ptitle">[ 5. LIVE TRANSFORMER MATH ]</div>
+        <div class="ptitle-r" id="mathStep">STEP 0 • SEQ 0</div>
+        <div class="math-body">
+          <div class="mrow">
+            <div class="mtop"><span class="mtag">1. RMSNORM</span><span class="mformula">x̂ = x / √(mean(x²) + ε)</span></div>
+            <div class="mval" id="mRms">RMS(L00) = -- │ RMS(L14) = -- │ RMS(L27) = --</div>
+          </div>
+          <div class="mrow">
+            <div class="mtop"><span class="mtag">2. ATTENTION</span><span class="mformula" id="mAttnForm">A = softmax(Q·Kᵀ / √128)</span></div>
+            <div class="mval" id="mAttn">max_w = -- │ entropy H = -- bits</div>
+          </div>
+          <div class="mrow">
+            <div class="mtop"><span class="mtag">3. RESIDUAL</span><span class="mformula">h' = h + Δh_attn + Δh_mlp</span></div>
+            <div class="mval" id="mResid">‖Δh_L00‖ = -- │ ‖Δh_L14‖ = -- │ PEAK = --</div>
+          </div>
+          <div class="mrow">
+            <div class="mtop"><span class="mtag">4. SAMPLING</span><span class="mformula">P(y) = exp(z / T) / Σ exp(z / T)</span></div>
+            <div class="mval" id="mSamp">z_max = -- │ picked = -- │ H_vocab = -- bits</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  window.__XRAY_UI__ = { ready: false, generating: false, tokens: 0, tps: 0, device: '', outputText: '' };
+
+  const NUM_LAYERS = 28;
+  const STAGE_NAMES = [
+    'TOKEN INTAKE','LANGUAGE LOCK','PHRASE BUILD','LOCAL CONTEXT','GRAMMAR BASE','SUBJECT BIND',
+    'WORD MEANING','FACT MEMORY I','FACT MEMORY II','CONCEPT LINK','CAUSE & EFFECT','TOPIC FOCUS','REASONING I','REASONING II',
+    'CORE LOGIC','STYLE & TONE','PERSONALITY','ANSWER PLAN','COHERENCE','DETAIL FILL','FACT CHECK','FLOW CONTROL',
+    'WORD CHOICE','PHRASING','GRAMMAR FIX','PUNCTUATION','WORD RANKING','FINAL OUTPUT'
+  ];
+
+  // Real telemetry state
+  let ws = null;
+  let generating = false;
+  let norms = new Array(NUM_LAYERS).fill(0);
+  let displayNorms = new Array(NUM_LAYERS).fill(0);
+  let rmsVals = new Array(NUM_LAYERS).fill(0);
+  let layerPeaks = new Array(NUM_LAYERS).fill(1.0);
+  let bands = Array.from({ length: NUM_LAYERS }, () => new Array(16).fill(0.15));
+  let displayBands = Array.from({ length: NUM_LAYERS }, () => new Array(16).fill(0.15));
+  let signedVals = Array.from({ length: NUM_LAYERS }, () => new Array(16).fill(0.0));
+  let allTokens = [];
+  let attnAvg = [];
+  let attnLayers = [];
+  let attnEntAvg = 0;
+  let attnEntLayers = [];
+  let lastSample = null;
+  let arch = { num_layers: 28, hidden_size: 1024, num_heads: 16, head_dim: 128, sqrt_dk: 11.31 };
+
+  let inspectLayer = -1; // -1 = all layers, 0..27 = inspected layer
+  let peakLayerIdx = -1;
+  let pulsePhase = 0;
+  let pulseActive = false;
+  let beamTick = 0;
+  let cursorEl = null;
+
+  // Smooth damped 3D camera
+  let yaw = 0.56, targetYaw = 0.56, yawVel = 0;
+  let pitch = 0.30, targetPitch = 0.30;
+  let zoom = 1.0, targetZoom = 1.0;
+  let autoOrbit = true;
+  let dragging = false;
+  let dragStart = { x: 0, y: 0, moved: false };
+  let layerHitBoxes = [];
+
+  const xCanvas = document.getElementById('xrayCanvas');
+  const xCtx = xCanvas.getContext('2d');
+  const aCanvas = document.getElementById('attnCanvas');
+  const aCtx = aCanvas.getContext('2d');
+
+  const devLabel = document.getElementById('devLabel');
+  const spdLabel = document.getElementById('spdLabel');
+  const zoomLabel = document.getElementById('zoomLabel');
+  const peakPill = document.getElementById('peakPill');
+  const statPill = document.getElementById('statPill');
+  const inspectLabel = document.getElementById('inspectLabel');
+  const attnTitle = document.getElementById('attnTitle');
+  const attnStats = document.getElementById('attnStats');
+  const tokMeta = document.getElementById('tokMeta');
+  const streamBox = document.getElementById('streamBox');
+  const bootCard = document.getElementById('bootCard');
+  const bootText = document.getElementById('bootText');
+  const sampleWrap = document.getElementById('sampleWrap');
+  const promptRow = document.getElementById('promptRow');
+  const outputRow = document.getElementById('outputRow');
+  const promptInput = document.getElementById('promptInput');
+  const btnRun = document.getElementById('btnRun');
+  const btnOrbit = document.getElementById('btnOrbit');
+  const btnZoomIn = document.getElementById('btnZoomIn');
+  const btnZoomOut = document.getElementById('btnZoomOut');
+  const btnResetView = document.getElementById('btnResetView');
+  const pickerBody = document.getElementById('pickerBody');
+  const pickerMeta = document.getElementById('pickerMeta');
+  const mathStep = document.getElementById('mathStep');
+  const mRms = document.getElementById('mRms');
+  const mAttnForm = document.getElementById('mAttnForm');
+  const mAttn = document.getElementById('mAttn');
+  const mResid = document.getElementById('mResid');
+  const mSamp = document.getElementById('mSamp');
+
+  function resizeCanvases() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    for (const [c, ctx] of [[xCanvas, xCtx], [aCanvas, aCtx]]) {
+      const r = c.getBoundingClientRect();
+      c.width = Math.max(1, Math.floor(r.width * dpr));
+      c.height = Math.max(1, Math.floor(r.height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+  }
+  window.addEventListener('resize', resizeCanvases);
+  resizeCanvases();
+
+  function project(x, y, z, cx, cy, scale) {
+    const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const x1 = x * cyaw - z * syaw;
+    const z1 = x * syaw + z * cyaw;
+    const y2 = y * cp - z1 * sp;
+    const z2 = y * sp + z1 * cp;
+    const fov = 920;
+    const dist = 420 / zoom;
+    const persp = fov / (fov + dist + z2);
+    return { x: cx + x1 * scale * persp, y: cy - y2 * scale * persp, z: z2, s: persp };
+  }
+
+  function getActiveAttn() {
+    if (inspectLayer >= 0 && attnLayers[inspectLayer]) return attnLayers[inspectLayer];
+    return attnAvg;
+  }
+
+  function draw3DTower() {
+    const w = xCanvas.getBoundingClientRect().width;
+    const h = xCanvas.getBoundingClientRect().height;
+    xCtx.fillStyle = '#000000';
+    xCtx.fillRect(0, 0, w, h);
+
+    // Subtle crisp engineering grid
+    xCtx.strokeStyle = '#111111';
+    xCtx.lineWidth = 1;
+    xCtx.beginPath();
+    for (let gx = 44; gx < w; gx += 44) { xCtx.moveTo(gx, 0); xCtx.lineTo(gx, h); }
+    for (let gy = 44; gy < h; gy += 44) { xCtx.moveTo(0, gy); xCtx.lineTo(w, gy); }
+    xCtx.stroke();
+
+    // Silky smooth camera inertia & damping
+    if (autoOrbit && !dragging) {
+      targetYaw += generating ? 0.0062 : 0.0028;
+    } else if (!dragging && Math.abs(yawVel) > 0.0001) {
+      targetYaw += yawVel;
+      yawVel *= 0.92;
+    }
+    yaw += (targetYaw - yaw) * 0.14;
+    pitch += (targetPitch - pitch) * 0.14;
+    zoom += (targetZoom - zoom) * 0.14;
+
+    for (let i = 0; i < NUM_LAYERS; i++) {
+      displayNorms[i] += (norms[i] - displayNorms[i]) * 0.25;
+      for (let b = 0; b < 16; b++) {
+        displayBands[i][b] += (bands[i][b] - displayBands[i][b]) * 0.28;
+      }
+    }
+    if (pulseActive) {
+      pulsePhase += 0.85;
+      if (pulsePhase > NUM_LAYERS + 4) pulseActive = false;
+    }
+
+    const cx = w * 0.56;
+    const cy = h * 0.51;
+    const scale = Math.min(w / 490, h / 435);
+    const planeW = 216;
+    const planeD = 142;
+    const ySpan = 408;
+    const yStep = ySpan / (NUM_LAYERS - 1);
+
+    const globalLogMax = Math.log1p(Math.max(20, ...displayNorms));
+    const hotTop3 = Array.from({ length: NUM_LAYERS }, () => []);
+    layerHitBoxes = [];
+
+    const corners = [
+      [-planeW / 2, -planeD / 2],
+      [planeW / 2, -planeD / 2],
+      [planeW / 2, planeD / 2],
+      [-planeW / 2, planeD / 2],
+    ];
+
+    // Outer 3D wireframe bounding rails
+    xCtx.strokeStyle = '#1f1f1f';
+    xCtx.lineWidth = 1;
+    for (const [ox, oz] of corners) {
+      const p0 = project(ox, -ySpan / 2, oz, cx, cy, scale);
+      const p1 = project(ox, ySpan / 2, oz, cx, cy, scale);
+      xCtx.beginPath();
+      xCtx.moveTo(p0.x, p0.y);
+      xCtx.lineTo(p1.x, p1.y);
+      xCtx.stroke();
+    }
+
+    const showNumbersZoom = zoom >= 1.55;
+
+    for (let i = 0; i < NUM_LAYERS; i++) {
+      const ly = -ySpan / 2 + i * yStep;
+      const v = displayNorms[i];
+      const logFrac = Math.log1p(v) / Math.max(0.001, globalLogMax);
+      const relFrac = v / Math.max(1.0, layerPeaks[i] * 1.12);
+      const energy = v <= 0.01 ? 0.08 : Math.max(0.12, Math.min(1, logFrac * 0.5 + relFrac * 0.5));
+
+      const waveDist = pulseActive ? Math.abs(i - pulsePhase) : 99;
+      const waveBoost = waveDist < 2.2 ? (1 - waveDist / 2.2) : 0;
+      const isInspected = i === inspectLayer;
+      const isPeak = i === peakLayerIdx;
+
+      const pts = corners.map(([ox, oz]) => project(ox, ly, oz, cx, cy, scale));
+      const minY = Math.min(...pts.map(p => p.y));
+      const maxY = Math.max(...pts.map(p => p.y));
+      const minX = Math.min(...pts.map(p => p.x));
+      const maxX = Math.max(...pts.map(p => p.x));
+      layerHitBoxes.push({ idx: i, minX, maxX, minY, maxY, cy: (minY + maxY) * 0.5 });
+
+      // Layer wireframe plane
+      xCtx.beginPath();
+      xCtx.moveTo(pts[0].x, pts[0].y);
+      xCtx.lineTo(pts[1].x, pts[1].y);
+      xCtx.lineTo(pts[2].x, pts[2].y);
+      xCtx.lineTo(pts[3].x, pts[3].y);
+      xCtx.closePath();
+
+      if (isInspected) {
+        xCtx.fillStyle = 'rgba(0, 240, 255, 0.14)';
+        xCtx.fill();
+        xCtx.strokeStyle = '#00f0ff';
+        xCtx.lineWidth = 2;
+      } else if (isPeak && generating) {
+        xCtx.fillStyle = 'rgba(0, 230, 118, 0.09)';
+        xCtx.fill();
+        xCtx.strokeStyle = '#00e676';
+        xCtx.lineWidth = 1.6;
+      } else if (waveBoost > 0.2) {
+        xCtx.fillStyle = `rgba(0, 240, 255, ${(0.07 * waveBoost).toFixed(3)})`;
+        xCtx.fill();
+        xCtx.strokeStyle = `rgba(0, 240, 255, ${(0.35 + 0.65 * waveBoost).toFixed(2)})`;
+        xCtx.lineWidth = 1.4;
+      } else {
+        const g = Math.round(52 + energy * 158);
+        xCtx.strokeStyle = `rgb(${g},${g},${g})`;
+        xCtx.lineWidth = 1;
+      }
+      xCtx.stroke();
+
+      // Detailed internal 4x4 matrix grid lines on inspected/peak/zoomed layers
+      if (isInspected || isPeak || (showNumbersZoom && i % 2 === 0)) {
+        xCtx.strokeStyle = isInspected ? 'rgba(0,240,255,0.28)' : 'rgba(255,255,255,0.12)';
+        xCtx.lineWidth = 0.7;
+        for (let g = 1; g <= 3; g++) {
+          const frac = -0.5 + g / 4;
+          const a1 = project(frac * planeW, ly, -planeD / 2, cx, cy, scale);
+          const a2 = project(frac * planeW, ly, planeD / 2, cx, cy, scale);
+          xCtx.beginPath(); xCtx.moveTo(a1.x, a1.y); xCtx.lineTo(a2.x, a2.y); xCtx.stroke();
+          const b1 = project(-planeW / 2, ly, frac * planeD, cx, cy, scale);
+          const b2 = project(planeW / 2, ly, frac * planeD, cx, cy, scale);
+          xCtx.beginPath(); xCtx.moveTo(b1.x, b1.y); xCtx.lineTo(b2.x, b2.y); xCtx.stroke();
+        }
+      }
+
+      // 16 real neuron cells per layer + live numeric values when zoomed or inspected
+      const scored = [];
+      const showNumsThisLayer = isInspected || (showNumbersZoom && (i === peakLayerIdx || i % 3 === 0));
+      for (let b = 0; b < 16; b++) {
+        const col = b % 4;
+        const row = Math.floor(b / 4);
+        const nx = -planeW * 0.375 + (col / 3) * (planeW * 0.75);
+        const nz = -planeD * 0.375 + (row / 3) * (planeD * 0.75);
+        const p = project(nx, ly, nz, cx, cy, scale);
+        const bv = displayBands[i][b];
+        const sv = signedVals[i][b];
+        scored.push({ bv, p });
+
+        const sz = ((bv > 0.72 || waveBoost > 0.4) ? 5.0 : (bv > 0.45 ? 3.8 : 2.5)) * Math.min(1.5, zoom * 0.85);
+        if (isInspected && bv > 0.4) {
+          xCtx.fillStyle = '#00f0ff';
+        } else if (bv > 0.78) {
+          xCtx.fillStyle = waveBoost > 0.2 ? '#00f0ff' : '#ffffff';
+        } else if (bv > 0.45) {
+          xCtx.fillStyle = `rgba(0, 240, 255, ${(0.38 + bv * 0.52).toFixed(2)})`;
+        } else {
+          xCtx.fillStyle = '#333333';
+        }
+        xCtx.fillRect(p.x - sz / 2, p.y - sz / 2, sz, sz);
+
+        // Draw real signed neuron activation numbers directly inside 3D plane!
+        if (showNumsThisLayer && allTokens.length > 0) {
+          xCtx.font = 'bold 9.5px Consolas, monospace';
+          xCtx.fillStyle = sv >= 0 ? '#00f0ff' : '#ffb020';
+          xCtx.textAlign = 'center';
+          xCtx.textBaseline = 'bottom';
+          xCtx.fillText((sv >= 0 ? '+' : '') + sv.toFixed(1), p.x, p.y - sz * 0.5 - 1);
+        }
+      }
+      scored.sort((a, b) => b.bv - a.bv);
+      hotTop3[i] = scored.slice(0, 3).map(n => n.p);
+
+      // CAD side leader callouts cleanly outside left edge
+      if (i === 0 || i === 7 || i === 14 || i === 21 || i === 27 || isInspected || isPeak) {
+        const anchorX = Math.max(150, minX - 10);
+        const anchorY = (minY + maxY) * 0.5;
+        const lblX = Math.max(138, anchorX - 28);
+        xCtx.strokeStyle = isInspected ? '#00f0ff' : isPeak ? '#00e676' : '#3d3d3d';
+        xCtx.lineWidth = 1;
+        xCtx.beginPath(); xCtx.moveTo(lblX + 5, anchorY); xCtx.lineTo(anchorX, anchorY); xCtx.stroke();
+
+        xCtx.font = (isInspected || isPeak) ? 'bold 11px Consolas, monospace' : 'bold 10px Consolas, monospace';
+        xCtx.fillStyle = isInspected ? '#00f0ff' : isPeak ? '#00e676' : '#9a9a9a';
+        xCtx.textAlign = 'right';
+        xCtx.textBaseline = 'middle';
+        const normTxt = v > 0 ? ` [${v.toFixed(0)}]` : '';
+        xCtx.fillText(`L${String(i).padStart(2, '0')} ${STAGE_NAMES[i]}${isInspected || isPeak ? normTxt : ''}`, lblX, anchorY);
+      }
+    }
+
+    // 3 vertical synaptic beams climbing L00 -> L27
+    if (allTokens.length > 0) {
+      for (let rank = 2; rank >= 0; rank--) {
+        xCtx.beginPath();
+        for (let i = 0; i < NUM_LAYERS; i++) {
+          const pt = hotTop3[i][rank];
+          if (!pt) continue;
+          if (i === 0) xCtx.moveTo(pt.x, pt.y);
+          else xCtx.lineTo(pt.x, pt.y);
+        }
+        if (rank === 0) {
+          xCtx.strokeStyle = pulseActive ? 'rgba(0, 240, 255, 0.95)' : 'rgba(0, 240, 255, 0.58)';
+          xCtx.lineWidth = pulseActive ? 2.2 : 1.5;
+        } else {
+          xCtx.strokeStyle = pulseActive ? 'rgba(255, 255, 255, 0.36)' : 'rgba(255, 255, 255, 0.16)';
+          xCtx.lineWidth = 1;
+        }
+        xCtx.stroke();
+      }
+    }
+
+    // Mini top-right zoom/values hint badge inside 3D canvas
+    if (showNumbersZoom || inspectLayer >= 0) {
+      xCtx.font = 'bold 10.5px Consolas, monospace';
+      xCtx.fillStyle = '#00f0ff';
+      xCtx.textAlign = 'right';
+      xCtx.textBaseline = 'top';
+      xCtx.fillText('NEURON VALUES: +CYAN / -AMBER', w - 12, 12);
+    }
+  }
+
+  function drawAttentionBeams() {
+    const w = aCanvas.getBoundingClientRect().width;
+    const h = aCanvas.getBoundingClientRect().height;
+    aCtx.fillStyle = '#000000';
+    aCtx.fillRect(0, 0, w, h);
+
+    // Subtle crisp vertical guide grid
+    aCtx.strokeStyle = '#111111';
+    aCtx.lineWidth = 1;
+    aCtx.beginPath();
+    for (let gx = 48; gx < w; gx += 48) { aCtx.moveTo(gx, 0); aCtx.lineTo(gx, h); }
+    aCtx.stroke();
+
+    beamTick = (beamTick + 0.025) % 1.0;
+
+    const attn = getActiveAttn();
+    if (!allTokens.length || !attn.length) {
+      aCtx.font = 'bold 12px Consolas, monospace';
+      aCtx.fillStyle = '#555555';
+      aCtx.textAlign = 'center';
+      aCtx.textBaseline = 'middle';
+      aCtx.fillText('RUN A PROMPT TO SEE LIVE WORD-TO-WORD ATTENTION BEAMS & WEIGHTS', w * 0.5, h * 0.52);
+      return;
+    }
+
+    const maxShow = 13;
+    const startIdx = Math.max(0, allTokens.length - maxShow);
+    const count = allTokens.length - startIdx;
+    const padX = 56;
+    const usableW = Math.max(120, w - padX * 2);
+    const xStep = count > 1 ? usableW / (count - 1) : 0;
+    const trackY = h - 38;
+    const srcX = padX + (count - 1) * xStep;
+
+    // Horizontal baseline rail
+    aCtx.strokeStyle = '#2a2a2a';
+    aCtx.lineWidth = 1;
+    aCtx.beginPath();
+    aCtx.moveTo(padX, trackY);
+    aCtx.lineTo(padX + usableW, trackY);
+    aCtx.stroke();
+
+    // Rank visible past tokens by real attention weight
+    const beams = [];
+    for (let j = 0; j < count - 1; j++) {
+      const ti = startIdx + j;
+      const aw = attn[ti] || 0;
+      if (aw >= 0.02) beams.push({ j, ti, aw, tx: padX + j * xStep });
+    }
+    beams.sort((a, b) => b.aw - a.aw);
+    const maxA = beams.length ? Math.max(0.05, beams[0].aw) : 0.1;
+
+    // Draw all beams (faint ones first, top 3 brightest on top with % callouts + moving signal dot!)
+    for (let k = beams.length - 1; k >= 0; k--) {
+      const b = beams[k];
+      const normW = Math.min(1, b.aw / maxA);
+      const isTop3 = k < 3;
+      const arcH = Math.min(h - 62, 26 + normW * (h - 94) + (isTop3 ? (2 - k) * 14 : 0));
+      const ctrlX = (srcX + b.tx) * 0.5;
+      const ctrlY = trackY - 8 - arcH;
+
+      aCtx.beginPath();
+      aCtx.moveTo(b.tx, trackY - 6);
+      aCtx.quadraticCurveTo(ctrlX, ctrlY, srcX, trackY - 6);
+      aCtx.strokeStyle = isTop3
+        ? `rgba(0, 240, 255, ${(0.55 + normW * 0.45).toFixed(2)})`
+        : `rgba(255, 255, 255, ${(0.12 + normW * 0.35).toFixed(2)})`;
+      aCtx.lineWidth = isTop3 ? (1.8 + normW * 2.2) : (0.8 + normW * 1.0);
+      aCtx.stroke();
+
+      // Animated real-time photon moving from attended past word -> current predicted word
+      if (isTop3) {
+        const t = (beamTick + k * 0.27) % 1.0;
+        const omt = 1 - t;
+        const px = omt * omt * b.tx + 2 * omt * t * ctrlX + t * t * srcX;
+        const py = omt * omt * (trackY - 6) + 2 * omt * t * ctrlY + t * t * (trackY - 6);
+        aCtx.fillStyle = '#ffffff';
+        aCtx.fillRect(px - 2.5, py - 2.5, 5, 5);
+
+        // Exact attention weight % label at apex of top-3 beams
+        const apexX = 0.25 * b.tx + 0.5 * ctrlX + 0.25 * srcX;
+        const apexY = 0.25 * (trackY - 6) + 0.5 * ctrlY + 0.25 * (trackY - 6);
+        const pctTxt = `${(b.aw * 100).toFixed(0)}%`;
+        aCtx.font = 'bold 10.5px Consolas, monospace';
+        const tw = aCtx.measureText(pctTxt).width + 8;
+        aCtx.fillStyle = '#000000';
+        aCtx.fillRect(apexX - tw / 2, apexY - 8, tw, 15);
+        aCtx.strokeStyle = '#00f0ff';
+        aCtx.lineWidth = 1;
+        aCtx.strokeRect(apexX - tw / 2, apexY - 8, tw, 15);
+        aCtx.fillStyle = '#00f0ff';
+        aCtx.textAlign = 'center';
+        aCtx.textBaseline = 'middle';
+        aCtx.fillText(pctTxt, apexX, apexY);
+      }
+    }
+
+    // Draw sharp token nodes & labels along track
+    for (let j = 0; j < count; j++) {
+      const ti = startIdx + j;
+      const tx = padX + j * xStep;
+      const aw = attn[ti] || 0;
+      const isLast = j === count - 1;
+      const clean = allTokens[ti].text.replace(/\s+/g, ' ').trim().slice(0, 9) || '·';
+
+      // Node square on track
+      const nsz = isLast ? 8 : (aw > 0.10 ? 6 : 4);
+      aCtx.fillStyle = isLast ? '#00e676' : (aw > 0.10 ? '#00f0ff' : '#666666');
+      aCtx.fillRect(tx - nsz / 2, trackY - nsz / 2, nsz, nsz);
+
+      // Word label
+      aCtx.font = isLast ? 'bold 12px Consolas, monospace' : 'bold 11px Consolas, monospace';
+      aCtx.fillStyle = isLast ? '#00e676' : (aw > 0.10 ? '#ffffff' : '#8a8a8a');
+      aCtx.textAlign = 'center';
+      aCtx.textBaseline = 'top';
+      aCtx.fillText(clean, tx, trackY + 9);
+    }
+
+    // Top-left live picked-word indicator pill inside beam canvas
+    if (lastSample) {
+      const tag = `PICKED: "${lastSample.picked_token}" (${lastSample.picked_prob.toFixed(1)}%)`;
+      aCtx.font = 'bold 11px Consolas, monospace';
+      const tw = aCtx.measureText(tag).width + 14;
+      aCtx.fillStyle = '#031c10';
+      aCtx.fillRect(10, 12, tw, 20);
+      aCtx.strokeStyle = '#00e676';
+      aCtx.lineWidth = 1.5;
+      aCtx.strokeRect(10, 12, tw, 20);
+      aCtx.fillStyle = '#00e676';
+      aCtx.textAlign = 'left';
+      aCtx.textBaseline = 'middle';
+      aCtx.fillText(tag, 17, 22);
+    }
+  }
+
+  function loop() {
+    draw3DTower();
+    drawAttentionBeams();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // Smooth drag orbit, deep zoom, and click-to-inspect layer
+  xCanvas.addEventListener('mousedown', (e) => {
+    dragging = true;
+    yawVel = 0;
+    dragStart = { x: e.clientX, y: e.clientY, moved: false };
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - dragStart.x;
+    const dy = e.clientY - dragStart.y;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragStart.moved = true;
+    targetYaw += dx * 0.0085;
+    yawVel = dx * 0.004;
+    targetPitch = Math.max(-0.95, Math.min(1.15, targetPitch + dy * 0.007));
+    dragStart.x = e.clientX;
+    dragStart.y = e.clientY;
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (!dragging) return;
+    dragging = false;
+    if (!dragStart.moved) {
+      const rect = xCanvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      let best = -1, bestDist = 14;
+      for (const hb of layerHitBoxes) {
+        if (mx >= hb.minX - 24 && mx <= hb.maxX + 18) {
+          const d = Math.abs(my - hb.cy);
+          if (d < bestDist) { bestDist = d; best = hb.idx; }
+        }
+      }
+      if (best >= 0) {
+        inspectLayer = (inspectLayer === best) ? -1 : best;
+        updateTelemetryPanels();
+      }
+    }
+  });
+  function setZoom(z) {
+    targetZoom = Math.max(0.55, Math.min(3.6, z));
+    zoomLabel.textContent = `ZOOM: ${targetZoom.toFixed(1)}x`;
+  }
+  xCanvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    setZoom(targetZoom - e.deltaY * 0.0012);
+  }, { passive: false });
+
+  btnOrbit.addEventListener('click', () => {
+    autoOrbit = !autoOrbit;
+    btnOrbit.textContent = autoOrbit ? 'ORBIT: ON' : 'ORBIT: OFF';
+    btnOrbit.className = autoOrbit ? 'hbtn on' : 'hbtn';
+  });
+  btnZoomIn.addEventListener('click', () => setZoom(targetZoom + 0.35));
+  btnZoomOut.addEventListener('click', () => setZoom(targetZoom - 0.35));
+  btnResetView.addEventListener('click', () => {
+    targetYaw = 0.56; targetPitch = 0.30; yawVel = 0; setZoom(1.0); inspectLayer = -1;
+    updateTelemetryPanels();
+  });
+
+  function renderTokenPicker(sample) {
+    if (!sample || !sample.candidates) return;
+    pickerMeta.textContent = `T=${sample.temp.toFixed(2)} │ PICKED "${sample.picked_token}"`;
+    const rows = pickerBody.querySelectorAll('.prow');
+    sample.candidates.slice(0, 5).forEach((c, idx) => {
+      const row = rows[idx];
+      if (!row) return;
+      row.className = c.picked ? 'prow picked' : 'prow';
+      row.querySelector('.ptok').textContent = `"${c.token}"`;
+      row.querySelector('.plogit').textContent = (c.logit >= 0 ? '+' : '') + c.logit.toFixed(2);
+      row.querySelector('.pbar-fill').style.width = `${Math.max(1, Math.min(100, c.prob))}%`;
+      row.querySelector('.ppct').textContent = `${c.prob.toFixed(1)}%`;
+      row.querySelector('.pbadge').textContent = c.picked ? '◀ PICK' : `#${idx + 1}`;
+    });
+  }
+
+  function updateTelemetryPanels(step = null, seqLen = null) {
+    if (inspectLayer >= 0) {
+      const id = 'L' + String(inspectLayer).padStart(2, '0');
+      inspectLabel.textContent = `INSPECT: ${id} ${STAGE_NAMES[inspectLayer]}`;
+      attnTitle.textContent = `[ 2. LIVE ATTENTION BEAMS // ${id} (${STAGE_NAMES[inspectLayer]}) ]`;
+    } else {
+      inspectLabel.textContent = 'ALL LAYERS • ZOOM 1.5x FOR VALUES';
+      attnTitle.textContent = `[ 2. LIVE ATTENTION BEAMS // softmax(Q·Kᵀ / √${arch.head_dim}) ]`;
+    }
+
+    const activeEnt = inspectLayer >= 0 && attnEntLayers[inspectLayer] !== undefined
+      ? attnEntLayers[inspectLayer] : attnEntAvg;
+    attnStats.textContent = `HEADS: ${arch.num_heads} │ √d_k=${arch.sqrt_dk} │ H=${activeEnt.toFixed(2)} BITS`;
+
+    if (step !== null) mathStep.textContent = `STEP ${step} • SEQ ${seqLen}`;
+
+    // Highlight attended words in Chat & find top attended token
+    const attn = getActiveAttn();
+    let topWord = '--', topW = 0;
+    if (attn.length && allTokens.length) {
+      const maxA = Math.max(0.05, ...attn);
+      for (let i = 0; i < allTokens.length; i++) {
+        const w = attn[i] || 0;
+        const el = allTokens[i].el;
+        const rel = Math.min(1, w / maxA);
+        if (rel > 0.25 && i < allTokens.length - 1) {
+          el.style.backgroundColor = `rgba(0, 240, 255, ${(rel * 0.34).toFixed(2)})`;
+          el.style.color = '#ffffff';
+        } else {
+          el.style.backgroundColor = 'transparent';
+          el.style.color = '';
+        }
+        const clean = allTokens[i].text.trim();
+        if (clean && i < allTokens.length - 1 && w > topW) {
+          topW = w; topWord = clean;
+        }
+      }
+    }
+
+    // Update 4 real math formula rows
+    const li = inspectLayer >= 0 ? inspectLayer : 14;
+    const lid = 'L' + String(li).padStart(2, '0');
+    const pkId = 'L' + String(Math.max(0, peakLayerIdx)).padStart(2, '0');
+    mRms.innerHTML = `RMS(L00)=<span class="hi">${rmsVals[0].toFixed(2)}</span> │ RMS(${lid})=<span class="hi">${rmsVals[li].toFixed(2)}</span> │ RMS(L27)=<span class="ok">${rmsVals[27].toFixed(2)}</span>`;
+    mAttnForm.textContent = `A = softmax(Q·Kᵀ / √${arch.head_dim})`;
+    mAttn.innerHTML = `max_w=<span class="hi">${(topW * 100).toFixed(1)}%</span> ("${topWord.replace(/</g,'&lt;')}") │ H=<span class="am">${activeEnt.toFixed(2)} bits</span>`;
+    mResid.innerHTML = `‖Δh_L00‖=<span class="hi">${norms[0].toFixed(1)}</span> │ ‖Δh_${lid}‖=<span class="hi">${norms[li].toFixed(1)}</span> │ PEAK ${pkId}=<span class="ok">${norms[Math.max(0, peakLayerIdx)].toFixed(1)}</span>`;
+
+    if (lastSample) {
+      mSamp.innerHTML = `z_max=<span class="hi">+${lastSample.z_max.toFixed(2)}</span> │ <span class="ok">"${lastSample.picked_token.replace(/</g,'&lt;')}" (${lastSample.picked_prob.toFixed(1)}%)</span> │ H_voc=<span class="am">${lastSample.entropy.toFixed(2)}b</span>`;
+    }
+  }
+
+  function ensureCursor() {
+    if (!cursorEl) { cursorEl = document.createElement('span'); cursorEl.className = 'cur'; }
+    outputRow.appendChild(cursorEl);
+  }
+  function removeCursor() {
+    if (cursorEl && cursorEl.parentNode) cursorEl.parentNode.removeChild(cursorEl);
+  }
+
+  function send(obj) {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+  }
+
+  function triggerPrompt(customText) {
+    if (!window.__XRAY_UI__.ready) return;
+    if (generating && customText === undefined) { send({ action: 'stop' }); return; }
+    const text = (customText !== undefined ? customText : promptInput.value).replace(/^>\s*/, '').trim();
+    if (!text) return;
+    promptInput.value = '';
+    send({ action: 'generate', prompt: text, max_tokens: 150, temperature: 0.55 });
+  }
+  window.__RUN_PROMPT__ = triggerPrompt;
+  window.__STOP__ = () => send({ action: 'stop' });
+  window.__SET_ZOOM__ = setZoom;
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+
+      if (msg.type === 'boot') {
+        bootText.innerHTML = '<b>&gt;</b> ' + msg.status;
+        if (msg.ready) {
+          window.__XRAY_UI__.ready = true;
+          window.__XRAY_UI__.device = msg.device;
+          devLabel.textContent = msg.device;
+          statPill.textContent = '● READY';
+          sampleWrap.style.display = 'block';
+          promptInput.disabled = false;
+          promptInput.placeholder = 'Ask anything...';
+          btnRun.disabled = false;
+        }
+      } else if (msg.type === 'boot_error') {
+        bootText.innerHTML = '<b style="color:#ff2a4b">BOOT ERROR:</b> ' + msg.error;
+      } else if (msg.type === 'gen_start') {
+        generating = true;
+        window.__XRAY_UI__.generating = true;
+        window.__XRAY_UI__.tokens = 0;
+        window.__XRAY_UI__.outputText = '';
+        allTokens = []; attnAvg = []; attnLayers = []; lastSample = null;
+        bootCard.style.display = 'none';
+        promptRow.style.display = 'block';
+        promptRow.innerHTML = '<span class="pfx">USER &gt;</span>';
+        outputRow.style.display = 'block';
+        outputRow.innerHTML = '';
+        ensureCursor();
+        statPill.textContent = '● STREAMING';
+        tokMeta.textContent = 'PREFILLING...';
+        btnRun.textContent = 'STOP';
+        btnRun.className = 'run-btn stop';
+      } else if (msg.type === 'prefill') {
+        norms = msg.norms; rmsVals = msg.rms; bands = msg.bands; signedVals = msg.signed;
+        if (msg.arch) arch = msg.arch;
+        for (let i = 0; i < NUM_LAYERS; i++) if (norms[i] > layerPeaks[i]) layerPeaks[i] = norms[i];
+        promptRow.innerHTML = '<span class="pfx">USER &gt;</span>';
+        for (const t of msg.prompt_tokens) {
+          const sp = document.createElement('span');
+          sp.className = 'tok'; sp.textContent = t;
+          promptRow.appendChild(sp);
+          allTokens.push({ text: t, el: sp, isPrompt: true });
+        }
+        tokMeta.textContent = `PREFILL ${msg.prefill_ms}ms`;
+        pulsePhase = 0; pulseActive = true;
+      } else if (msg.type === 'token') {
+        norms = msg.norms; rmsVals = msg.rms; bands = msg.bands; signedVals = msg.signed;
+        attnAvg = msg.attn_avg; attnLayers = msg.attn_layers;
+        attnEntAvg = msg.attn_entropy_avg || 0;
+        attnEntLayers = msg.attn_entropy_layers || [];
+        lastSample = msg.sample;
+
+        let maxN = -1;
+        for (let i = 0; i < NUM_LAYERS; i++) {
+          if (norms[i] > layerPeaks[i]) layerPeaks[i] = norms[i];
+          if (norms[i] > maxN) { maxN = norms[i]; peakLayerIdx = i; }
+        }
+
+        removeCursor();
+        const sp = document.createElement('span');
+        sp.className = 'tok'; sp.textContent = msg.text;
+        outputRow.appendChild(sp);
+        allTokens.push({ text: msg.text, el: sp, isPrompt: false });
+        ensureCursor();
+
+        pulsePhase = 0; pulseActive = true;
+
+        window.__XRAY_UI__.tokens = msg.step;
+        window.__XRAY_UI__.tps = msg.tps;
+        window.__XRAY_UI__.outputText += msg.text;
+
+        spdLabel.textContent = `${msg.tps.toFixed(1)} TOK/S`;
+        peakPill.textContent = `PEAK: L${String(peakLayerIdx).padStart(2, '0')}`;
+        tokMeta.textContent = `TOK ${msg.step} │ ${msg.tps.toFixed(1)} TOK/S`;
+
+        renderTokenPicker(lastSample);
+        updateTelemetryPanels(msg.step, msg.seq_len);
+        streamBox.scrollTop = streamBox.scrollHeight;
+      } else if (msg.type === 'done') {
+        generating = false;
+        window.__XRAY_UI__.generating = false;
+        removeCursor();
+        statPill.textContent = '● READY';
+        btnRun.textContent = 'RUN ↵';
+        btnRun.className = 'run-btn';
+      } else if (msg.type === 'error') {
+        generating = false;
+        removeCursor();
+        outputRow.textContent += '\n[ERR] ' + msg.error;
+        btnRun.textContent = 'RUN ↵';
+        btnRun.className = 'run-btn';
+      }
+    };
+    ws.onclose = () => setTimeout(connect, 1000);
+  }
+
+  btnRun.addEventListener('click', () => triggerPrompt());
+  promptInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); triggerPrompt(); }
+  });
+  for (const btn of document.querySelectorAll('.sbtn')) {
+    btn.addEventListener('click', () => triggerPrompt(btn.textContent));
+  }
+
+  connect();
+})();
+</script>
+</body>
+</html>
